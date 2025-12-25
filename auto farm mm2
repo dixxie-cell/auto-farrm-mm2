@@ -1,0 +1,244 @@
+--==================================================
+-- MM2 AUTO COIN FARM (FINAL CLEAN STABLE)
+--==================================================
+
+getgenv().AutoFarmEnabled = false
+
+--========================
+-- SERVICES
+--========================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
+
+local player = Players.LocalPlayer
+local PlayerGui = player:WaitForChild("PlayerGui")
+
+--========================
+-- SAFE NOTIFY
+--========================
+local function notify(t, m, d)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = t,
+            Text = m,
+            Duration = d or 2
+        })
+    end)
+end
+
+--========================
+-- CHARACTER HELPERS
+--========================
+local function getCharacter()
+    return player.Character or player.CharacterAdded:Wait()
+end
+
+local function getRoot()
+    local char = getCharacter()
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+--========================
+-- ROUND CHECK (SAFE)
+--========================
+local function inRound()
+    local gui = PlayerGui:FindFirstChild("MainGUI")
+    if not gui then return false end
+    local gameGui = gui:FindFirstChild("Game")
+    if not gameGui then return false end
+    return gameGui.Timer.Visible or gameGui.EarnedXP.Visible
+end
+
+--========================
+-- MAP + COIN FINDER
+--========================
+local function getMap()
+    for _, v in ipairs(workspace:GetChildren()) do
+        if v:IsA("Model") and v:FindFirstChild("Spawns") and v.Name ~= "Lobby" then
+            return v
+        end
+    end
+end
+
+--========================
+-- OCTREE
+--========================
+local Octree = loadstring(game:HttpGet(
+    "https://raw.githubusercontent.com/Sleitnick/rbxts-octo-tree/main/src/init.lua",
+    true
+))()
+
+--========================
+-- RUNTIME STATE
+--========================
+local rt = {
+    octree = Octree.new(),
+    touched = {},
+    coinContainer = nil,
+    radius = 500,
+    speed = 25
+}
+
+--========================
+-- CLEANUP
+--========================
+local function cleanup()
+    rt.octree:ClearAllNodes()
+    table.clear(rt.touched)
+end
+
+--========================
+-- COIN SYSTEM
+--========================
+local function markCoin(coin)
+    rt.touched[coin] = true
+    local node = rt.octree:FindFirstNode(coin)
+    if node then
+        rt.octree:RemoveNode(node)
+    end
+end
+
+local function populateCoins()
+    rt.octree:ClearAllNodes()
+
+    if not rt.coinContainer then return end
+
+    for _, d in ipairs(rt.coinContainer:GetDescendants()) do
+        if d:IsA("TouchTransmitter") then
+            local coin = d.Parent
+            if coin and not rt.touched[coin] then
+                rt.octree:CreateNode(coin.Position, coin)
+            end
+        end
+    end
+end
+
+--========================
+-- MOVE FUNCTION
+--========================
+local function moveTo(pos)
+    local root = getRoot()
+    if not root then return end
+
+    local start = root.Position
+    local dist = (start - pos).Magnitude
+    local dur = math.max(dist / rt.speed, 0.05)
+    local t0 = tick()
+
+    while tick() - t0 < dur do
+        local rootNow = getRoot()
+        if not rootNow then break end
+        local a = math.clamp((tick() - t0) / dur, 0, 1)
+        rootNow.Parent:PivotTo(CFrame.new(start:Lerp(pos, a)))
+        RunService.Heartbeat:Wait()
+    end
+end
+
+--========================
+-- MAIN AUTOFARM LOOP
+--========================
+local function collectCoins()
+    notify("AutoFarm", "Started", 1.5)
+
+    while getgenv().AutoFarmEnabled do
+        if not inRound() then
+            task.wait(1)
+            continue
+        end
+
+        local root = getRoot()
+        if not root then
+            task.wait(0.2)
+            continue
+        end
+
+        -- AUTO FIND / REBUILD COINS
+        if not rt.coinContainer or not rt.coinContainer.Parent then
+            local map = getMap()
+            rt.coinContainer = map and map:FindFirstChild("CoinContainer")
+            if rt.coinContainer then
+                populateCoins()
+            end
+            task.wait(0.5)
+            continue
+        end
+
+        local nearest = rt.octree:GetNearest(root.Position, rt.radius, 1)
+        if not nearest or not nearest[1] then
+            populateCoins()
+            task.wait(0.4)
+            continue
+        end
+
+        local coin = nearest[1].Object
+        if not coin or not coin.Parent then
+            markCoin(coin)
+            continue
+        end
+
+        moveTo(coin.Position)
+        markCoin(coin)
+
+        task.wait(0.1)
+    end
+
+    cleanup()
+    notify("AutoFarm", "Stopped", 1.5)
+end
+
+--========================
+-- GUI TOGGLE
+--========================
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoFarmGui"
+gui.ResetOnSpawn = false
+gui.Parent = PlayerGui
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0, 160, 0, 45)
+btn.Position = UDim2.new(0, 20, 0, 200)
+btn.BackgroundColor3 = Color3.fromRGB(60, 0, 90)
+btn.TextColor3 = Color3.new(1,1,1)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 14
+btn.Text = "AUTOFARM : OFF"
+btn.Active = true
+btn.Draggable = true
+btn.Parent = gui
+
+btn.MouseButton1Click:Connect(function()
+    getgenv().AutoFarmEnabled = not getgenv().AutoFarmEnabled
+    btn.Text = getgenv().AutoFarmEnabled and "AUTOFARM : ON" or "AUTOFARM : OFF"
+
+    if getgenv().AutoFarmEnabled then
+        task.spawn(collectCoins)
+    end
+end)
+
+--==================================================
+-- ANTI IDLE / ANTI AFK (XENO SAFE)
+--==================================================
+
+local Players = game:GetService("Players")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+
+-- Roblox idle detector
+player.Idled:Connect(function()
+    VirtualUser:Button2Down(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+    task.wait(1)
+    VirtualUser:Button2Up(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(60) -- tiap 1 menit
+        local char = Players.LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.CFrame = root.CFrame * CFrame.new(0, 0, 0.05)
+        end
+    end
+end)
